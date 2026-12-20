@@ -1,6 +1,61 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+.portalLinks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+  margin: 14px 0;
+}
+.portalLinks a {
+  padding: 12px;
+  border-radius: 10px;
+  background: #e8f3f3;
+  font-size: 14px;
+}
+.portalLinks .current {
+  background: #0e635e;
+  color: white;
+}
+.drill,
+.phoneBox,
+.alertBox {
+  display: block;
+  padding: 14px;
+  border-radius: 12px;
+  background: #e1f5ef;
+  margin-bottom: 12px;
+}
+.drill span {
+  font-weight: 400;
+}
+.phoneBox,
+.alertBox {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: space-between;
+  background: #123d4c;
+  color: white;
+}
+.phoneBox {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+}
+header nav {
+  flex-wrap: wrap;
+}
+@media (max-width: 640px) {
+  header nav button {
+    padding: 8px;
+    font-size: 13px;
+  }
+  .phoneBox audio {
+    width: 100%;
+  }
+}
 body {
   font:
     15px/1.45 "Segoe UI",

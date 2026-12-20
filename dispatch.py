@@ -129,6 +129,7 @@ class Command(BaseModel):
     lat: float = Field(default=0, ge=-90, le=90)
     lon: float = Field(default=0, ge=-180, le=180)
     accuracy: float = Field(default=0, ge=0, le=100000)
+    demo: bool = False
     sim: bool = False
     ready: bool = False
     beds: int = Field(default=0, ge=0, le=10000)
@@ -150,6 +151,23 @@ def report(b: Command, u=U, s=S):
         h=b.hazards,
     )["id"]
     event(s, i, u["id"], "Reported")
+    if b.demo:
+        required, sev = plan(b.hazards)
+        run(
+            s,
+            "update incidents set demo=true,status='Confirmed',required=:req,severity=:sev where id=:i",
+            req=required,
+            sev=sev,
+            i=i,
+        )
+        event(
+            s,
+            i,
+            u["id"],
+            "Training drill • reporter selected simulated dispatch • "
+            + ", ".join(required),
+        )
+        allocate(s, one(s, "select * from incidents where id=:i", i=i))
     s.commit()
     return i
 
@@ -159,7 +177,20 @@ def profile(b: Command, u=U, s=S):
     uid = u["id"]
     if b.action == "Verify":
         check(u["role"] == "admin")
-        run(s, "update users set verified=true where id=:i", i=b.target)
+        check(
+            one(
+                s,
+                "update users set verified=true where id=:i and not verified returning id",
+                i=b.target,
+            ),
+            "Account already verified or missing",
+            409,
+        )
+        run(
+            s,
+            "insert into notifications(uid,body) values(:i,'Approved • set duty and location in Profile')",
+            i=b.target,
+        )
     elif b.action == "Facility":
         check(
             u["role"] == "hospital"
@@ -228,13 +259,20 @@ def advance(s, i, status):
 def offer(s, i, uid, kind, eta=None):
     run(
         s,
-        "insert into assignments(incident,uid,kind,eta) values(:i,:u,:k,:e)",
+        "insert into assignments(incident,uid,kind,eta,sent_at) values(:i,:u,:k,:e,clock_timestamp())",
         i=i,
         u=uid,
         k=kind,
         e=eta,
     )
-    event(s, i, None, kind + " offered to unit account " + str(uid))
+    event(
+        s,
+        i,
+        None,
+        kind.title()
+        + " • request sent to "
+        + one(s, "select name from users where id=:u", u=uid)["name"],
+    )
 
 
 def allocate(s, a, target=0):
@@ -249,7 +287,12 @@ def allocate(s, a, target=0):
             continue
         candidates = rank(
             a,
-            [v for v in fleet(s) if v["capability"] == k],
+            [
+                v
+                for v in fleet(s)
+                if v["capability"] == k
+                and (not a.get("demo") or (v["sim"] and v["name"] in (k, k + "2")))
+            ],
         )
         for v in sorted(candidates, key=lambda v: v["uid"] != target):
             if one(

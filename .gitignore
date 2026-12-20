@@ -10,3 +10,8 @@ __pycache__/
 *.log
 *.tsbuildinfo
 next-env.d.ts
+Demo screens/
+RescueLink-phone.png
+Demo-screens.zip
+.vercel/
+Showcase.html

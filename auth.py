@@ -16,7 +16,14 @@ from collections import defaultdict, deque
 import jwt, time, asyncio
 from media_limits import MAX_BYTES
 
-app = FastAPI(title="RescueLink 360")
+app = FastAPI(
+    title="RescueLink 360",
+    **(
+        dict(docs_url=None, redoc_url=None, openapi_url=None)
+        if os.getenv("DEMO_INVITE")
+        else {}
+    ),
+)
 key = secret("JWT_KEY")
 ph = PasswordHasher(memory_cost=32768, parallelism=1)
 staff = ("admin", "operator")
@@ -31,7 +38,10 @@ def check(ok, msg="Access denied", code=403):
 
 
 def same(r):
-    return r.headers.get("origin") == (origin or "http://127.0.0.1:8360")
+    allowed_origins = {origin or "http://127.0.0.1:8360"}
+    if os.getenv("DEMO_INVITE") and (root / "site.txt").exists():
+        allowed_origins.update((root / "site.txt").read_text().splitlines())
+    return r.headers.get("origin") in allowed_origins
 
 
 @app.middleware("http")
@@ -82,6 +92,7 @@ class Login(BaseModel):
 
 
 class Registration(Login):
+    invite: str = Field(default="", max_length=80)
     role: str = "citizen"
     department: str = Field(default="", max_length=80)
 
@@ -120,18 +131,55 @@ def create(s, b, approved=False):
 
 @app.post("/api/register")
 def register(b: Registration, s=S):
+    if os.getenv("DEMO_INVITE"):
+        check(
+            secrets.compare_digest(
+                b.invite.encode(), os.environ["DEMO_INVITE"].encode()
+            ),
+            "Ask the presenter for the demo registration code.",
+        )
     uid = create(s, b)
+    if b.role != "citizen":
+        run(
+            s,
+            "insert into notifications(uid,body) select id,:m from users where role='admin' and verified",
+            m="Staff approval requested • " + b.name + " • " + b.role,
+        )
     run(s, "insert into audit(actor,action) values(:u,'Registered')", u=uid)
     s.commit()
     return {"pending": b.role != "citizen"}
 
 
-def issue(s, r, uid):
+def slot(req):
+    role = req.query_params.get("portal", "")
+    check(
+        role
+        in (
+            "",
+            "admin",
+            "operator",
+            "citizen",
+            "police",
+            "fire",
+            "ambulance",
+            "hospital",
+        )
+    )
+    return role + "_" if role else ""
+
+
+def cookies(req):
+    return {
+        kind: req.cookies.get(slot(req) + kind, "") for kind in ("access", "refresh")
+    }
+
+
+def issue(s, r, uid, prefix=""):
     sid = secrets.token_hex(24)
     run(s, "insert into sessions values(:id,:u,now()+interval '7 days')", id=sid, u=uid)
     for kind, ttl in [("access", 900), ("refresh", 604800)]:
         r.set_cookie(
-            kind,
+            prefix + kind,
             jwt.encode(
                 dict(sid=sid, kind=kind, exp=int(time.time()) + ttl),
                 key,
@@ -147,15 +195,22 @@ def issue(s, r, uid):
 
 
 @app.post("/api/login")
-def login(b: Login, r: Response, s=S):
+def login(b: Login, r: Response, request: Request, s=S):
     u = one(s, "select * from users where name=:n", n=b.name.lower())
     try:
         check(u and ph.verify(u["hash"], b.password), "Invalid credentials", 401)
     except VerificationError:
         raise HTTPException(401, "Invalid credentials")
-    check(u["verified"], "Awaiting administrator verification")
+    check(
+        u["verified"],
+        "Pending staff approval. The presenter signs in as admin and opens Approvals. Citizens can sign in immediately.",
+    )
+    check(
+        not slot(request) or slot(request) == u["role"] + "_",
+        "Wrong portal. Select the portal matching this account.",
+    )
     run(s, "insert into audit(actor,action) values(:u,'Signed in')", u=u["id"])
-    return issue(s, r, u["id"])
+    return issue(s, r, u["id"], slot(request))
 
 
 def identify(s, c, kind="access"):
@@ -174,7 +229,7 @@ def identify(s, c, kind="access"):
 
 
 def user(r: Request, s=S):
-    return identify(s, r.cookies)
+    return identify(s, cookies(r))
 
 
 U = Depends(user)
@@ -182,17 +237,17 @@ U = Depends(user)
 
 @app.post("/api/refresh")
 def refresh(r: Request, res: Response, s=S):
-    u = identify(s, r.cookies, "refresh")
+    u = identify(s, cookies(r), "refresh")
     check(one(s, "delete from sessions where id=:id returning id", id=u["sid"]))
-    return issue(s, res, u["id"])
+    return issue(s, res, u["id"], slot(r))
 
 
 @app.post("/api/logout")
-def logout(res: Response, u=U, s=S):
+def logout(res: Response, request: Request, u=U, s=S):
     run(s, "delete from sessions where id=:id", id=u["sid"])
     s.commit()
     for k in ["access", "refresh"]:
-        res.delete_cookie(k)
+        res.delete_cookie(slot(request) + k)
     return True
 
 
@@ -204,7 +259,7 @@ async def live(ws: WebSocket):
 
     def latest():
         with Session(engine) as s:
-            u = identify(s, ws.cookies)
+            u = identify(s, cookies(ws))
             return one(
                 s, "select max(id) n from notifications where uid=:i", i=u["id"]
             )["n"]

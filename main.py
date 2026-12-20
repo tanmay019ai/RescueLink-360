@@ -1,6 +1,41 @@
 from routing import *
+from voice import *
 from fastapi.staticfiles import StaticFiles
 import threading, traceback
+
+
+@app.post("/api/received/{i}")
+def received(i: int, u=U, s=S):
+    a = allowed(s, u, i)
+    if u["role"] in staff:
+        changed = one(
+            s,
+            "insert into receipts(incident,uid) values(:i,:u) on conflict do nothing returning incident",
+            i=i,
+            u=u["id"],
+        )
+    else:
+        changed = one(
+            s,
+            "update assignments set delivered_at=clock_timestamp() where incident=:i and uid=:u and active and delivered_at is null returning id",
+            i=i,
+            u=u["id"],
+        )
+    if changed:
+        event(
+            s,
+            i,
+            u["id"],
+            ("Control room" if u["role"] in staff else u["role"].title())
+            + " • received by portal",
+        )
+    s.commit()
+    return True
+
+
+@app.get("/api/revision")
+def revision(u=U, s=S):
+    return one(s, "select max(id) revision from notifications where uid=:u", u=u["id"])
 
 
 @app.get("/api/desk")
@@ -11,6 +46,25 @@ def desk(u=U, s=S):
     return dict(
         user=u,
         rules=rules,
+        voice=current_call(s, uid),
+        awaiting=[
+            x["incident"]
+            for x in query(
+                s,
+                "select incident from assignments where uid=:u and active and delivered_at is null",
+                u=uid,
+            )
+        ],
+        review_pending=[
+            x["id"]
+            for x in query(
+                s,
+                "select id from incidents i where status!='Closed' and not exists(select 1 from receipts where incident=i.id and uid=:u) order by id desc limit 100",
+                u=uid,
+            )
+        ]
+        if op
+        else [],
         incidents=query(
             s,
             """select * from incidents where :op or owner_id=:u or id in
@@ -61,6 +115,11 @@ def detail(i: int, u=U, s=S):
         **a,
         routing=bool(os.getenv("OSRM_URL")),
         tasks=tasks,
+        reviewed=one(
+            s,
+            "select min(received_at) received_at from receipts where incident=:i",
+            i=i,
+        )["received_at"],
         recommend=req,
         priority=sev,
         media=media,
@@ -170,7 +229,9 @@ def work(stop):
 @app.on_event("startup")
 def start():
     app.state.stop = threading.Event()
-    app.state.worker = threading.Thread(target=work, args=(app.state.stop,), daemon=True)
+    app.state.worker = threading.Thread(
+        target=work, args=(app.state.stop,), daemon=True
+    )
     app.state.worker.start()
 
 

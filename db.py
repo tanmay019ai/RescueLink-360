@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 from pathlib import Path
 import os, secrets
 
-root = Path("private")
+root = Path(os.getenv("RESCUE_DATA", "private"))
 root.mkdir(exist_ok=True)
 
 
