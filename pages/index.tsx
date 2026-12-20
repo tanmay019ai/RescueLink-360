@@ -68,7 +68,18 @@ function Evidence({ m }: { m: any }) {
       <div>
         <small>{p ? "ANNOTATED" : "ORIGINAL"}</small>
         {m.mime.startsWith("video") ? (
-          <video controls src={url} />
+          <video
+            controls
+            playsInline
+            preload="metadata"
+            style={{
+              maxHeight: 360,
+              width: "100%",
+              background: "#122737",
+              borderRadius: 10,
+            }}
+            src={url}
+          />
         ) : (
           <a href={url} target="_blank">
             <img src={url} alt="Incident evidence" />
@@ -91,6 +102,14 @@ function Evidence({ m }: { m: any }) {
       <b>
         {m.state} · {m.summary}
       </b>
+      {m.state === "Processing" && (
+        <progress
+          aria-label="Analysis progress"
+          className="w-full"
+          max={100}
+          value={parseInt(m.summary) || undefined}
+        />
+      )}
       <details>
         <summary>Detection samples · first 500</summary>
         <div className="scroll">
@@ -106,7 +125,8 @@ function Evidence({ m }: { m: any }) {
   );
 }
 export default function Home() {
-  const [reportTypes, setReportTypes] = useState<string[]>([]),
+  const [busy, setBusy] = useState(""),
+    [reportTypes, setReportTypes] = useState<string[]>([]),
     [route, setRoute] = useState<any>(),
     [d, D] = useState<any>(),
     [a, A] = useState<any>(),
@@ -118,14 +138,17 @@ export default function Home() {
     [req, Q] = useState<string[]>([]),
     [gps, G] = useState(false),
     [search, F] = useState("");
-  const id = useRef(0),
+  const submitting = useRef(false),
+    id = useRef(0),
     version = useRef(0);
   const u = d?.user,
     r = u?.role,
     op = ["operator", "admin"].includes(r),
     unit = d?.fleet.find((v: any) => v.uid === u.id),
     facility = d?.hospitals.find((v: any) => v.uid === u.id);
+  const shown = useRef(0);
   async function load(next = id.current) {
+    if (next) id.current = next;
     const ticket = ++version.current;
     try {
       const desk = await api("desk");
@@ -133,7 +156,8 @@ export default function Home() {
         desk.incidents.find((i: any) => i.id === next) || desk.incidents[0];
       const item = selected ? await api("incident/" + selected.id) : null;
       if (ticket !== version.current) return;
-      if (id.current !== item?.id) {
+      if (shown.current !== item?.id) {
+        shown.current = item?.id || 0;
         setRoute(undefined);
         H(item?.hazards || []);
         Q(item?.recommend || []);
@@ -222,13 +246,49 @@ export default function Home() {
       await api("incident/" + a.id, { action, ...data });
       await load();
     });
-  const upload = async (i: number, f: File) => {
-    if (f?.size) {
-      const form = new FormData();
-      form.append("file", f);
-      await api("upload/" + i, form);
+  const analyzing = a?.media.some((m: any) =>
+    ["Processing", "Queued"].includes(m.state),
+  );
+  useEffect(() => {
+    if (!analyzing || !u) return;
+    const timer = setInterval(() => load(), 4000);
+    return () => clearInterval(timer);
+  }, [analyzing, u?.id]);
+  function validateFiles(files: File[]) {
+    for (const f of files) {
+      if (!f.size) throw Error(f.name + " is empty.");
+      if (f.size > 256 * 1024 * 1024) throw Error(f.name + " exceeds 256 MiB.");
     }
-  };
+  }
+  async function upload(i: number, files: File[]) {
+    try {
+      validateFiles(files);
+      for (const [index, f] of files.entries()) {
+        setBusy(
+          "Uploading " + (index + 1) + " of " + files.length + " · " + f.name,
+        );
+        const body = new FormData();
+        body.append("file", f);
+        await api("upload/" + i, body);
+      }
+    } catch (e: any) {
+      throw Error(
+        "Report #" +
+          i +
+          " is saved. " +
+          e.message +
+          " Check Evidence before retrying any missing files here.",
+      );
+    } finally {
+      setBusy("");
+      await load(i);
+    }
+  }
+  function addFiles(e: any) {
+    const files = Array.from(e.currentTarget.files || []) as File[];
+    e.currentTarget.value = "";
+    if (files.length) go(() => upload(a.id, files));
+  }
   const task = a?.tasks.find((t: any) => t.active && t.uid === u?.id);
   const options: any = {
     Offered: ["Accepted", "Rejected"],
@@ -247,6 +307,20 @@ export default function Home() {
         <link rel="manifest" href="/manifest.webmanifest" />
         <meta name="theme-color" content="#102639" />
       </Head>
+      {busy && (
+        <div
+          className="toast"
+          role="status"
+          style={{
+            background: "#00766d",
+            color: "white",
+            padding: 12,
+            borderRadius: 10,
+          }}
+        >
+          {busy}
+        </div>
+      )}
       {msg && (
         <button className="toast" onClick={() => M("")}>
           {msg} ×
@@ -367,17 +441,30 @@ export default function Home() {
       <form
         onSubmit={(e) => {
           const b = fields(e);
+          if (submitting.current) return;
+          const files = Array.from(
+            e.currentTarget.querySelector<HTMLInputElement>(
+              'input[name="file"]',
+            )?.files || [],
+          );
           go(async () => {
-            const i = await api("report", {
-              ...b,
-              action: "Report",
-              hazards: reportTypes,
-              file: undefined,
-            });
-            T("Queue");
-            await load(i);
-            await upload(i, b.file);
-            await load(i);
+            validateFiles(files);
+            submitting.current = true;
+            setBusy("Saving incident…");
+            try {
+              const i = await api("report", {
+                ...b,
+                action: "Report",
+                hazards: reportTypes,
+                file: undefined,
+              });
+              T("Queue");
+              await load(i);
+              await upload(i, files);
+            } finally {
+              submitting.current = false;
+              setBusy("");
+            }
           });
         }}
       >
@@ -420,14 +507,15 @@ export default function Home() {
           Use my GPS once
         </button>
         <label>
-          Photo or MP4 · 32 MB max
+          Photos or MP4 videos · 256 MiB each · 10 minutes · up to 4K
           <input
             type="file"
             name="file"
+            multiple
             accept="image/jpeg,image/png,video/mp4"
           />
         </label>
-        <button>Submit report</button>
+        <button disabled={!!busy}>Submit report</button>
       </form>
     </article>
   );
@@ -585,7 +673,11 @@ export default function Home() {
         </>
       ) : a.status !== "Resolved" ? (
         <>
-          <h3>Available units</h3><p>Ranked by straight-line distance. Live positions expire for dispatch after 3 minutes. SIM units are training only.</p>
+          <h3>Available units</h3>
+          <p>
+            Ranked by straight-line distance. Live positions expire for dispatch
+            after 3 minutes. SIM units are training only.
+          </p>
           {a.ranking.map((v: any) => (
             <p key={v.id}>
               {v.name} · {v.capability} · {v.km} km {v.sim ? "· SIM" : ""} ·{" "}
@@ -783,32 +875,29 @@ export default function Home() {
                     ))}
                     {!closed && (op || r === "citizen") && (
                       <>
-                        <input
-                          type="file"
-                          accept="image/jpeg,image/png,video/mp4"
-                          onChange={(e) => {
-                            const f = e.target.files?.[0];
-                            if (f)
-                              go(async () => {
-                                await upload(a.id, f);
-                                await load();
-                              });
-                          }}
-                        />
+                        <label>
+                          Add evidence to report #{a.id}
+                          <input
+                            type="file"
+                            multiple
+                            disabled={!!busy}
+                            accept="image/jpeg,image/png,video/mp4"
+                            onChange={addFiles}
+                          />
+                        </label>
+                        <p>
+                          Choose multiple MP4s or photos. Up to 256 MiB each, 10
+                          minutes per video, 4K or 20 MP photos. Analysis
+                          continues in the background.
+                        </p>
                         <label>
                           Capture photo
                           <input
                             type="file"
+                            disabled={!!busy}
                             accept="image/*"
                             capture="environment"
-                            onChange={(e) => {
-                              const f = e.target.files?.[0];
-                              if (f)
-                                go(async () => {
-                                  await upload(a.id, f);
-                                  await load();
-                                });
-                            }}
+                            onChange={addFiles}
                           />
                         </label>
                       </>
@@ -849,35 +938,55 @@ export default function Home() {
                       <>
                         <div className="flex flex-wrap gap-2">
                           {options[task.state]?.map((x: string) => (
-                            <button key={x} onClick={() => act(x)} disabled={(x==="Hospital Received"&&a.status!=="Patient Transport")||(x==="Patient Transport"&&!a.tasks.some((v:any)=>v.kind==="hospital"&&v.state==="Accepted"))||(task.state==="Patient Transport"&&a.status!=="Hospital Received")}>
+                            <button
+                              key={x}
+                              onClick={() => act(x)}
+                              disabled={
+                                (x === "Hospital Received" &&
+                                  a.status !== "Patient Transport") ||
+                                (x === "Patient Transport" &&
+                                  !a.tasks.some(
+                                    (v: any) =>
+                                      v.kind === "hospital" &&
+                                      v.state === "Accepted",
+                                  )) ||
+                                (task.state === "Patient Transport" &&
+                                  a.status !== "Hospital Received")
+                              }
+                            >
                               {x}
                             </button>
                           ))}
                         </div>
-                        {task.state === "Patient pickup" && !a.tasks.some((v:any)=>v.kind==="hospital"&&v.active) && (
-                          <form
-                            onSubmit={(e) => act("Request hospital", fields(e))}
-                          >
-                            <select name="target" required>
-                              {a.facilities.map((v: any) => (
-                                <option value={v.uid} key={v.uid}>
-                                  {v.name} · {v.services.join(", ")} · {v.beds}{" "}
-                                  beds · {v.km} km
-                                </option>
-                              ))}
-                            </select>
-                            <label>
-                              ETA in minutes
-                              <input
-                                name="eta"
-                                type="number"
-                                min="1"
-                                required
-                              />
-                            </label>
-                            <button>Request hospital</button>
-                          </form>
-                        )}
+                        {task.state === "Patient pickup" &&
+                          !a.tasks.some(
+                            (v: any) => v.kind === "hospital" && v.active,
+                          ) && (
+                            <form
+                              onSubmit={(e) =>
+                                act("Request hospital", fields(e))
+                              }
+                            >
+                              <select name="target" required>
+                                {a.facilities.map((v: any) => (
+                                  <option value={v.uid} key={v.uid}>
+                                    {v.name} · {v.services.join(", ")} ·{" "}
+                                    {v.beds} beds · {v.km} km
+                                  </option>
+                                ))}
+                              </select>
+                              <label>
+                                ETA in minutes
+                                <input
+                                  name="eta"
+                                  type="number"
+                                  min="1"
+                                  required
+                                />
+                              </label>
+                              <button>Request hospital</button>
+                            </form>
+                          )}
                         {note(
                           "Note",
                           r === "police"

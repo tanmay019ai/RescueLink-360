@@ -43,3 +43,9 @@ Browser test requires installed Google Chrome. test_media.py requires local file
 ## Outstanding validation
 
 No representative accuracy benchmark, collision video model, medical assessment, independently validated vehicle/building context classifier, full live crash clip, actual GPS road exercise, OSRM instance, GPU benchmark, live government or hospital integration, push notifications, penetration test, load test, disaster recovery test or cloud deployment. There is no background browser push when the app is closed. The two-browser UI test covers citizen and operator. The other roles were exercised through separate authenticated HTTP clients. No training was run. This is a local training application and should not be relied on for real incidents.
+
+## Upload and map regression checks
+
+Run `env\Scripts\python test_upload_limits.py` for portrait encoding beyond two minutes, excessive duration, invalid input and size rejection. The short synthetic regression bypasses model inference to isolate the writer.
+
+A separate isolated integration run used two supplied MP4s with real inference. Both were accepted, reached Ready, and returned decodable annotated downloads with all 548 and 2458 frames respectively. A Microsoft Edge check uploaded two generated clips to one report, verified four playback elements, checked the retry warning on invalid input and confirmed successful OpenStreetMap tile requests with the browser origin. No personal clips or credentials belong in the source repository.

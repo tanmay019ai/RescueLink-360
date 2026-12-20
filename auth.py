@@ -14,6 +14,7 @@ from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError
 from collections import defaultdict, deque
 import jwt, time, asyncio
+from media_limits import MAX_BYTES
 
 app = FastAPI(title="RescueLink 360")
 key = secret("JWT_KEY")
@@ -38,8 +39,16 @@ async def guard(r: Request, next):
     if r.method == "POST":
         if not same(r):
             return JSONResponse({"detail": "Invalid origin"}, 403)
-        if int(r.headers.get("content-length", "999999999")) > 33555000:
-            return JSONResponse({"detail": "32 MB maximum"}, 413)
+        limit = MAX_BYTES + 65536 if r.url.path.startswith("/api/upload/") else 1048576
+        if int(r.headers.get("content-length", "999999999")) > limit:
+            return JSONResponse(
+                {
+                    "detail": "File exceeds 256 MiB"
+                    if limit > 1048576
+                    else "Request too large"
+                },
+                413,
+            )
         q = limits[r.client.host, r.url.path]
         now = time.time()
         while q and q[0] < now - 60:
@@ -52,7 +61,7 @@ async def guard(r: Request, next):
         {
             "Cache-Control": "no-store",
             "X-Content-Type-Options": "nosniff",
-            "Referrer-Policy": "no-referrer",
+            "Referrer-Policy": "strict-origin-when-cross-origin",
             "X-Frame-Options": "DENY",
         }
     )

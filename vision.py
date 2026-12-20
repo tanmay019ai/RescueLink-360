@@ -94,13 +94,18 @@ def overlap(a, b):
     return i / (area(a) + area(b) - i)
 
 
-def analyze(path, video):
+from media_limits import MAX_SECONDS
+
+
+def analyze(path, video, progress=None):
     events = []
     seen = {}
     cap = cv.VideoCapture(path, cv.CAP_FFMPEG) if video else None
     fps = cap.get(cv.CAP_PROP_FPS) if video else 1
     if not 0.5 <= fps <= 120:
         raise ValueError("Unsupported rate")
+    total = cap.get(cv.CAP_PROP_FRAME_COUNT) if video else 1
+    reported = 0
     stride = max(1, round(fps / 3))
     tracks = {}
     serial = 0
@@ -111,8 +116,25 @@ def analyze(path, video):
             ok, img = cap.read() if video else (True, cv.imread(path))
             if not ok:
                 break
-            if img is None or count / fps > 120:
+            if img is None or count / fps > MAX_SECONDS:
                 raise ValueError("Unreadable or long clip")
+            if video:
+                height, width = img.shape[:2]
+                scale = min(1, 1280 / max(height, width))
+                if scale < 1:
+                    img = cv.resize(
+                        img,
+                        (
+                            max(2, int(width * scale) // 2 * 2),
+                            max(2, int(height * scale) // 2 * 2),
+                        ),
+                        interpolation=cv.INTER_AREA,
+                    )
+                if progress and total > 0:
+                    pct = min(99, int(count * 100 / total))
+                    if pct >= reported + 5:
+                        progress(pct)
+                        reported = pct
             if count % stride == 0:
                 current = {}
                 for label, score, box in detect(img):
@@ -167,7 +189,14 @@ def analyze(path, video):
                     size,
                     fps=fps,
                     macro_block_size=1,
-                    output_params=["-threads", "2", "-preset", "veryfast"],
+                    output_params=[
+                        "-threads",
+                        "2",
+                        "-preset",
+                        "veryfast",
+                        "-movflags",
+                        "+faststart",
+                    ],
                 )
                 writer.send(None)
             writer.send(
@@ -178,6 +207,19 @@ def analyze(path, video):
             writer.close()
         if cap:
             cap.release()
+    if video and total > 0 and count < total * 0.98:
+        raise ValueError("Truncated input")
+    if video:
+        output = cv.VideoCapture(path + ".mp4", cv.CAP_FFMPEG)
+        try:
+            if (
+                not output.isOpened()
+                or not output.read()[0]
+                or output.get(7) < count * 0.98
+            ):
+                raise ValueError("Incomplete annotated output")
+        finally:
+            output.release()
     if not count or video and not Path(path + ".mp4").stat().st_size:
         raise ValueError()
     return events, ", ".join(

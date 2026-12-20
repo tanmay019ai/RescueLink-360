@@ -1,17 +1,28 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import L from "leaflet";
 export default function MapPanel({ a, route }: { a: any; route: any }) {
+  const [failed, setFailed] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    setFailed(false);
     const map = L.map(ref.current!, {
       zoomAnimation: false,
       fadeAnimation: false,
       markerZoomAnimation: false,
     }).setView([a.lat, a.lon], 14);
-    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      attribution: "© OpenStreetMap contributors",
-      maxZoom: 19,
-    }).addTo(map);
+    const tiles = L.tileLayer(
+      "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+      {
+        attribution:
+          '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>',
+        referrerPolicy: "strict-origin-when-cross-origin",
+        maxZoom: 19,
+      },
+    );
+    tiles.on("tileerror", () => {
+      setFailed(true);
+      map.removeLayer(tiles);
+    });
     const bounds = L.latLngBounds([[a.lat, a.lon]]);
     function mark(p: any, c: string, title: string) {
       if (p.lat == null) return;
@@ -47,9 +58,26 @@ export default function MapPanel({ a, route }: { a: any; route: any }) {
       bounds.extend(line.getBounds());
     }
     map.fitBounds(bounds, { animate: false, padding: [24, 24], maxZoom: 15 });
+    tiles.addTo(map);
     return () => {
       map.remove();
     };
   }, [JSON.stringify([a.id, route, a.vehicles, a.facilities])]);
-  return <div ref={ref} style={{ height: 245, borderRadius: 12, zIndex: 0 }} />;
+  return (
+    <>
+      <div ref={ref} style={{ height: 245, borderRadius: 12, zIndex: 0 }} />
+      {failed && (
+        <p role="status">
+          Street tiles unavailable. Markers still show relative positions.{" "}
+          <a
+            href={`https://www.openstreetmap.org/?mlat=${a.lat}&mlon=${a.lon}#map=15/${a.lat}/${a.lon}`}
+            target="_blank"
+            rel="noreferrer"
+          >
+            Open location in OpenStreetMap
+          </a>
+        </p>
+      )}
+    </>
+  );
 }
