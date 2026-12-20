@@ -1,0 +1,12 @@
+env/
+.venv/
+node_modules/
+.next/
+out/
+private/
+*.onnx
+__pycache__/
+.env*
+*.log
+*.tsbuildinfo
+next-env.d.ts

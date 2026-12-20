@@ -1,0 +1,11 @@
+private
+env
+.venv
+.git
+*.onnx
+.env*
+node_modules
+.next
+out
+__pycache__
+*.log

@@ -1,0 +1,911 @@
+import { useState, useEffect, useRef } from "react";
+import Head from "next/head";
+import dynamic from "next/dynamic";
+const MapPanel = dynamic(() => import("../map"), { ssr: false });
+const roles: any = {
+  citizen: "Citizen",
+  operator: "Control room",
+  police: "Police",
+  ambulance: "Ambulance",
+  fire: "Fire brigade",
+  hospital: "Hospital",
+  admin: "Super administrator",
+};
+const date = (t: string) => new Date(t).toLocaleString();
+let refresh: Promise<Response> | null = null;
+async function api(path: string, b?: any, retry = true): Promise<any> {
+  const res = await fetch(
+    "/api/" + path,
+    b
+      ? {
+          method: "POST",
+          headers:
+            b instanceof FormData ? {} : { "Content-Type": "application/json" },
+          body: b instanceof FormData ? b : JSON.stringify(b),
+        }
+      : {},
+  );
+  if (res.status === 401 && retry && path !== "login") {
+    refresh ??= fetch("/api/refresh", { method: "POST" }).finally(
+      () => (refresh = null),
+    );
+    if ((await refresh).ok) return api(path, b, false);
+  }
+  if (!res.ok) {
+    const j = await res.json().catch(() => ({}));
+    throw Error(
+      typeof j.detail === "string" ? j.detail : "Check the form values",
+    );
+  }
+  return res.json();
+}
+function fields(e: any): any {
+  e.preventDefault();
+  return Object.fromEntries(new FormData(e.currentTarget));
+}
+function choices(all: string[], arr: string[], set: any) {
+  return (
+    <div className="flex gap-2 flex-wrap">
+      {all.map((x) => (
+        <button
+          type="button"
+          key={x}
+          className={arr.includes(x) ? "chosen" : "light"}
+          onClick={() =>
+            set(arr.includes(x) ? arr.filter((y) => y !== x) : [...arr, x])
+          }
+        >
+          {x}
+        </button>
+      ))}
+    </div>
+  );
+}
+function Evidence({ m }: { m: any }) {
+  const media = (p: boolean) => {
+    let url = "/api/media/" + m.id + "?processed=" + p;
+    return (
+      <div>
+        <small>{p ? "ANNOTATED" : "ORIGINAL"}</small>
+        {m.mime.startsWith("video") ? (
+          <video controls src={url} />
+        ) : (
+          <a href={url} target="_blank">
+            <img src={url} alt="Incident evidence" />
+          </a>
+        )}
+        {p && (
+          <a href={url} download>
+            ↓ Download
+          </a>
+        )}
+      </div>
+    );
+  };
+  return (
+    <section>
+      <div className="grid sm:grid-cols-2 gap-3">
+        {media(false)}
+        {m.state === "Ready" && media(true)}
+      </div>
+      <b>
+        {m.state} · {m.summary}
+      </b>
+      <details>
+        <summary>Detection samples · first 500</summary>
+        <div className="scroll">
+          {m.results.map((r: any, k: number) => (
+            <p key={k}>
+              {r.seconds.toFixed(2)}s · {r.label} #{r.track} ·{" "}
+              {(100 * r.score).toFixed(1)}% · [{r.box.join(", ")}]
+            </p>
+          ))}
+        </div>
+      </details>
+    </section>
+  );
+}
+export default function Home() {
+  const [reportTypes, setReportTypes] = useState<string[]>([]),
+    [route, setRoute] = useState<any>(),
+    [d, D] = useState<any>(),
+    [a, A] = useState<any>(),
+    [reg, R] = useState(false),
+    [msg, M] = useState(""),
+    [online, O] = useState(false),
+    [tab, T] = useState("Queue"),
+    [h, H] = useState<string[]>([]),
+    [req, Q] = useState<string[]>([]),
+    [gps, G] = useState(false),
+    [search, F] = useState("");
+  const id = useRef(0),
+    version = useRef(0);
+  const u = d?.user,
+    r = u?.role,
+    op = ["operator", "admin"].includes(r),
+    unit = d?.fleet.find((v: any) => v.uid === u.id),
+    facility = d?.hospitals.find((v: any) => v.uid === u.id);
+  async function load(next = id.current) {
+    const ticket = ++version.current;
+    try {
+      const desk = await api("desk");
+      const selected =
+        desk.incidents.find((i: any) => i.id === next) || desk.incidents[0];
+      const item = selected ? await api("incident/" + selected.id) : null;
+      if (ticket !== version.current) return;
+      if (id.current !== item?.id) {
+        setRoute(undefined);
+        H(item?.hazards || []);
+        Q(item?.recommend || []);
+      }
+      id.current = item?.id || 0;
+      D(desk);
+      A(item);
+    } catch (e: any) {
+      if (e.message === "Sign in" || e.message === "Session ended")
+        D(undefined);
+      else M(e.message);
+    }
+  }
+  async function go(fn: () => Promise<any>) {
+    try {
+      M("");
+      await fn();
+    } catch (e: any) {
+      M(e.message);
+    }
+  }
+  useEffect(() => {
+    load();
+    navigator.serviceWorker?.register("/sw.js");
+  }, []);
+  useEffect(() => {
+    if (!u) return;
+    let stop = false,
+      ws: WebSocket,
+      t: any;
+    function connect() {
+      ws = new WebSocket(location.origin.replace(/^http/, "ws") + "/live");
+      ws.onmessage = () => {
+        O(true);
+        load();
+      };
+      ws.onclose = () => {
+        O(false);
+        if (!stop) {
+          load();
+          t = setTimeout(connect, 3000);
+        }
+      };
+    }
+    connect();
+    const timer = setInterval(() => {
+      if (ws.readyState === 1) ws.send("sync");
+    }, 1300);
+    const poll = setInterval(() => load(), 30000);
+    return () => {
+      stop = true;
+      clearTimeout(t);
+      clearInterval(timer);
+      clearInterval(poll);
+      ws.close();
+    };
+  }, [u?.id]);
+  useEffect(() => {
+    if (!gps || !unit) return;
+    let last = 0;
+    const watch = navigator.geolocation.watchPosition(
+      ({ coords: c }) => {
+        if (Date.now() - last < 5000) return;
+        last = Date.now();
+        profile("Location", {
+          lat: c.latitude,
+          lon: c.longitude,
+          accuracy: c.accuracy,
+        });
+      },
+      (e) => {
+        M(e.message);
+        G(false);
+      },
+      { enableHighAccuracy: true },
+    );
+    return () => navigator.geolocation.clearWatch(watch);
+  }, [gps, u?.id]);
+  const profile = (action: string, data: any) =>
+    go(async () => {
+      await api("profile", { action, ...data });
+      await load();
+    });
+  const act = (action: string, data: any = {}) =>
+    go(async () => {
+      await api("incident/" + a.id, { action, ...data });
+      await load();
+    });
+  const upload = async (i: number, f: File) => {
+    if (f?.size) {
+      const form = new FormData();
+      form.append("file", f);
+      await api("upload/" + i, form);
+    }
+  };
+  const task = a?.tasks.find((t: any) => t.active && t.uid === u?.id);
+  const options: any = {
+    Offered: ["Accepted", "Rejected"],
+    Accepted: [r === "hospital" ? "Hospital Received" : "Dispatched"],
+    Dispatched: ["Responders Arrived"],
+    "Responders Arrived": ["Rescue In Progress"],
+    "Rescue In Progress":
+      r === "ambulance" ? ["Patient pickup", "Completed"] : ["Completed"],
+    "Patient pickup": ["Patient Transport"],
+    "Patient Transport": ["Completed"],
+  };
+  const head = (
+    <>
+      <Head>
+        <title>RescueLink 360 · Response desk</title>
+        <link rel="manifest" href="/manifest.webmanifest" />
+        <meta name="theme-color" content="#102639" />
+      </Head>
+      {msg && (
+        <button className="toast" onClick={() => M("")}>
+          {msg} ×
+        </button>
+      )}
+    </>
+  );
+  const brand = (
+    <strong className="brand">
+      <i>✚</i> RescueLink <em>360</em>
+    </strong>
+  );
+  const about = (
+    <details>
+      <summary>About RescueLink 360</summary>
+      <p>
+        Intelligent Emergency Detection and Integrated Multi-Agency Response
+        System
+      </p>
+      <p>Tanmay Srivastav · Galgotias University · B.Tech CSE (AI & ML)</p>
+      <p>
+        Separate reporting channels delay coordination. This workspace links
+        evidence review, available responders and hospital handover in one
+        timeline.
+      </p>
+      <p>
+        Design thinking · Understand citizen and responder delays, define
+        coordination gaps, explore dispatch rules, prototype role portals and
+        test handovers across accounts.
+      </p>
+    </details>
+  );
+  if (!u)
+    return (
+      <main className="login">
+        {head}
+        <div className="intro">
+          {brand}
+          <div className="radar">
+            <span>✚</span>
+          </div>
+          <small>INTERNAL RESPONSE NETWORK</small>
+          <h1>Emergency operations</h1>
+          <p>
+            Report incidents, coordinate teams and follow each response through
+            handover.
+          </p>
+        </div>
+        <article>
+          <small>SECURE ACCESS</small>
+          <h2>{reg ? "Create account" : "Sign in"}</h2>
+          <form
+            onSubmit={(e) => {
+              const b = fields(e);
+              go(async () => {
+                if (reg) {
+                  const result = await api("register", b);
+                  R(false);
+                  M(
+                    result.pending
+                      ? "Awaiting administrator verification"
+                      : "Account created. Sign in.",
+                  );
+                } else {
+                  await api("login", b);
+                  await load();
+                }
+              });
+            }}
+          >
+            <label>
+              Username
+              <input name="name" pattern="[a-zA-Z0-9_.-]{3,40}" required />
+            </label>
+            <label>
+              Password
+              <input
+                type="password"
+                name="password"
+                required
+                minLength={12}
+                placeholder="12 or more characters"
+              />
+            </label>
+            {reg && (
+              <>
+                <select name="role">
+                  {Object.keys(roles)
+                    .filter((x) => x !== "admin")
+                    .map((x) => (
+                      <option key={x} value={x}>
+                        {roles[x]}
+                      </option>
+                    ))}
+                </select>
+                <input
+                  name="department"
+                  placeholder="Department or facility (staff only)"
+                />
+              </>
+            )}
+            <button>{reg ? "Register" : "Sign in →"}</button>
+          </form>
+          <button className="light" onClick={() => R(!reg)}>
+            {reg ? "Return to sign in" : "Create an account"}
+          </button>
+          <p>
+            Training system · No official emergency dispatch. Use fictional
+            information only.
+          </p>
+          {about}
+        </article>
+      </main>
+    );
+  const report = (
+    <article>
+      <h2>Report incident</h2>
+      <form
+        onSubmit={(e) => {
+          const b = fields(e);
+          go(async () => {
+            const i = await api("report", {
+              ...b,
+              action: "Report",
+              hazards: reportTypes,
+              file: undefined,
+            });
+            T("Queue");
+            await load(i);
+            await upload(i, b.file);
+            await load(i);
+          });
+        }}
+      >
+        {choices(Object.keys(d.rules), reportTypes, setReportTypes)}
+        <textarea
+          name="note"
+          placeholder="What happened? Omit patient identifiers."
+          required
+        />
+        <div className="flex gap-2">
+          <input
+            name="lat"
+            type="number"
+            step="any"
+            required
+            placeholder="Latitude"
+          />
+          <input
+            name="lon"
+            type="number"
+            step="any"
+            required
+            placeholder="Longitude"
+          />
+        </div>
+        <button
+          type="button"
+          className="light"
+          onClick={(e) => {
+            const f = e.currentTarget.form!;
+            navigator.geolocation.getCurrentPosition(
+              ({ coords: c }) => {
+                f.lat.value = c.latitude;
+                f.lon.value = c.longitude;
+              },
+              (err) => M(err.message),
+            );
+          }}
+        >
+          Use my GPS once
+        </button>
+        <label>
+          Photo or MP4 · 32 MB max
+          <input
+            type="file"
+            name="file"
+            accept="image/jpeg,image/png,video/mp4"
+          />
+        </label>
+        <button>Submit report</button>
+      </form>
+    </article>
+  );
+  const account = (
+    <article key={String(u.id) + facility?.beds}>
+      <h2>{u.name}</h2>
+      <p>
+        {roles[r]} · {u.department}
+      </p>
+      {unit && (
+        <>
+          <button
+            onClick={() => profile("Availability", { ready: !unit.ready })}
+          >
+            {unit.ready ? "Go off duty" : "Go on duty"}
+          </button>{" "}
+          <button onClick={() => G(!gps)}>
+            {gps ? "Stop sharing GPS" : "Share live GPS"}
+          </button>
+          <p>
+            {unit.lat}, {unit.lon} ·{" "}
+            {unit.sim ? "Simulation" : "±" + unit.accuracy + " m"} ·{" "}
+            {unit.at && date(unit.at)}
+          </p>
+          <button
+            className="light"
+            disabled={gps}
+            onClick={() =>
+              profile("Location", {
+                sim: true,
+                lat: (unit.lat ?? 28.46) + 0.001,
+                lon: unit.lon ?? 77.5,
+              })
+            }
+          >
+            Test mode · simulate one step north
+          </button>
+        </>
+      )}
+      {r === "hospital" && (
+        <form
+          onSubmit={(e) => {
+            const b = fields(e);
+            profile("Facility", {
+              ...b,
+              ready: !!b.ready,
+              services: b.services.split(",").map((x: string) => x.trim()),
+            });
+          }}
+        >
+          <label>
+            Available beds
+            <input
+              name="beds"
+              type="number"
+              min="0"
+              required
+              defaultValue={facility?.beds}
+            />
+          </label>
+          <label>
+            Capabilities
+            <input
+              name="services"
+              required
+              defaultValue={facility?.services.join(", ")}
+              placeholder="Emergency, Trauma"
+            />
+          </label>
+          {["lat", "lon"].map((x) => (
+            <label key={x}>
+              {x}
+              <input
+                name={x}
+                type="number"
+                step="any"
+                required
+                defaultValue={facility?.[x]}
+              />
+            </label>
+          ))}
+          <label>
+            <input
+              type="checkbox"
+              name="ready"
+              defaultChecked={facility?.ready}
+            />{" "}
+            Accepting patients
+          </label>
+          <button>Save facility</button>
+        </form>
+      )}
+      {r === "admin" && (
+        <>
+          <h3>Awaiting verification</h3>
+          {d.pending.map((p: any) => (
+            <p key={p.id}>
+              {p.name} · {p.department} · {p.role}{" "}
+              <button onClick={() => profile("Verify", { target: p.id })}>
+                Verify
+              </button>
+            </p>
+          ))}
+          <details>
+            <summary>Audit log</summary>
+            {d.audit.map((p: any) => (
+              <p key={p.id}>
+                {date(p.at)} · {p.actor} · {p.action}
+              </p>
+            ))}
+          </details>
+        </>
+      )}
+      {about}
+    </article>
+  );
+  const note = (action: string, placeholder: string) => (
+    <form
+      onSubmit={(e) => {
+        const f = e.currentTarget;
+        act(action, fields(e));
+        f.reset();
+      }}
+    >
+      <input name="note" required placeholder={placeholder} />
+      <button>{action}</button>
+    </form>
+  );
+  const closed = a?.status === "Closed";
+  const review = a && op && !closed && (
+    <article>
+      <small>02 / DECISION</small>
+      <h3>Operator review</h3>
+      {a.status === "Reported" ? (
+        <button onClick={() => act("Under Review")}>Start review</button>
+      ) : a.status === "Under Review" ? (
+        <>
+          {choices(Object.keys(d.rules), h, (v: string[]) => {
+            H(v);
+            Q(Array.from(new Set<string>(v.flatMap((k) => d.rules[k]))));
+          })}
+          <p>
+            High priority for fire, medical or multiple types. Otherwise
+            standard. Confirm each type with a human.
+          </p>
+          {choices(["police", "ambulance", "fire"], req, Q)}
+          <form
+            onSubmit={(e) =>
+              act("Confirmed", { ...fields(e), hazards: h, required: req })
+            }
+          >
+            <input name="note" placeholder="Reason for changing agencies" />
+            <button>Confirm classification</button>
+          </form>
+        </>
+      ) : a.status !== "Resolved" ? (
+        <>
+          <h3>Available units</h3><p>Ranked by straight-line distance. Live positions expire for dispatch after 3 minutes. SIM units are training only.</p>
+          {a.ranking.map((v: any) => (
+            <p key={v.id}>
+              {v.name} · {v.capability} · {v.km} km {v.sim ? "· SIM" : ""} ·{" "}
+              {date(v.at)}
+            </p>
+          ))}
+          <form onSubmit={(e) => act("Allocate", fields(e))}>
+            <select name="target">
+              <option value="0">Nearest per agency</option>
+              {a.ranking.map((v: any) => (
+                <option key={v.uid} value={v.uid}>
+                  Prefer {v.name}
+                </option>
+              ))}
+            </select>
+            <button>Allocate outstanding tasks</button>
+          </form>
+          <button className="light" onClick={() => act("Resolved")}>
+            Mark resolved
+          </button>
+        </>
+      ) : (
+        <button onClick={() => act("Closed")}>Close incident</button>
+      )}
+      {a.status !== "Resolved" && (
+        <details>
+          <summary>Exceptional closure</summary>
+          {note("Closed", "Justification · at least 8 characters")}
+        </details>
+      )}
+    </article>
+  );
+  return (
+    <>
+      {head}
+      <header>
+        {brand}
+        <nav>
+          {["Queue", "Alerts", "Profile"].map((x) => (
+            <button
+              key={x}
+              className={x === tab ? "active" : ""}
+              onClick={() => T(x)}
+            >
+              {x}
+            </button>
+          ))}
+        </nav>
+        <span>
+          {online ? "🟢 Live" : "Connecting"} · {u.name}
+        </span>
+        <button
+          onClick={() =>
+            go(async () => {
+              await api("logout", {});
+              location.reload();
+            })
+          }
+        >
+          Sign out
+        </button>
+      </header>
+      <main>
+        <div className="flex flex-wrap justify-between items-center gap-3 mb-5">
+          <div>
+            <small>INTERNAL DISPATCH ONLY · TRAINING</small>
+            <h1>{roles[r]} portal</h1>
+          </div>
+          {(op || r === "citizen") && (
+            <button
+              onClick={() => {
+                setReportTypes([]);
+                T("Report");
+              }}
+            >
+              ＋ Report incident
+            </button>
+          )}
+        </div>
+        {tab === "Profile" ? (
+          account
+        ) : tab === "Alerts" ? (
+          <article>
+            <h2>Notification history</h2>
+            {d.notifications.map((v: any) => (
+              <p key={v.id}>
+                {date(v.at)} · {v.incident && "#" + v.incident} {v.body}
+              </p>
+            ))}
+          </article>
+        ) : tab === "Report" ? (
+          report
+        ) : (
+          <div className="desk">
+            <aside>
+              <article>
+                <h3>Incidents · {d.incidents.length}</h3>
+                <input
+                  placeholder="Search history"
+                  value={search}
+                  onChange={(e) => F(e.target.value)}
+                />
+                <div className="scroll">
+                  {d.incidents
+                    .filter((i: any) =>
+                      JSON.stringify(i)
+                        .toLowerCase()
+                        .includes(search.toLowerCase()),
+                    )
+                    .map((i: any) => (
+                      <button
+                        key={i.id}
+                        className={"row " + (a?.id === i.id ? "selected" : "")}
+                        onClick={() => load(i.id)}
+                      >
+                        <small>
+                          #{i.id} · {i.status}
+                        </small>
+                        <b>{i.hazards.join(" + ")}</b>
+                        <p>{date(i.created)}</p>
+                      </button>
+                    ))}
+                </div>
+              </article>
+              <article>
+                <small>LATEST ALERT</small>
+                <p>{d.notifications[0]?.body || "No notifications"}</p>
+              </article>
+            </aside>
+            {!a ? (
+              <article>
+                <h2>No incidents yet</h2>
+                <p>
+                  {unit
+                    ? "Check your availability and location in Profile."
+                    : "New reports and assignments will appear here."}
+                </p>
+              </article>
+            ) : (
+              <>
+                <div key={a.id}>
+                  <article>
+                    <small>
+                      01 / INCIDENT #{a.id} · {a.status}
+                    </small>
+                    <h2>{a.hazards.join(" + ")}</h2>
+                    <p>{a.details}</p>
+                    <b>
+                      {a.severity || a.priority + " suggested"} ·{" "}
+                      {(a.required || a.recommend).join(" / ")}
+                    </b>
+                    <p>
+                      {a.lat}, {a.lon}
+                    </p>
+                    <MapPanel a={a} route={route} />
+                    {route?.incident === a.id && (
+                      <p>
+                        Road snapshot · {route.km} km · {route.minutes} min
+                      </p>
+                    )}
+                    <p>
+                      Red incident · Blue responder · Green hospital ·
+                      Straight-line distances only
+                    </p>
+                    {a.vehicles.map((v: any) => (
+                      <p key={v.uid}>
+                        {a.routing && (op || v.uid === u.id) && (
+                          <button
+                            onClick={() =>
+                              go(async () =>
+                                setRoute({
+                                  incident: a.id,
+                                  ...(await api("route/" + a.id + "/" + v.uid)),
+                                }),
+                              )
+                            }
+                          >
+                            Road route
+                          </button>
+                        )}{" "}
+                        {v.name} · {v.sim ? "SIM" : "±" + v.accuracy + " m"} ·{" "}
+                        {date(v.at)}
+                      </p>
+                    ))}
+                  </article>
+                  <article>
+                    <h3>Evidence & analysis</h3>
+                    <p>
+                      Review all results. A missed detection cannot establish
+                      safety. Crash and fire context require manual
+                      confirmation.
+                    </p>
+                    {a.media.map((m: any) => (
+                      <Evidence key={m.id} m={m} />
+                    ))}
+                    {!closed && (op || r === "citizen") && (
+                      <>
+                        <input
+                          type="file"
+                          accept="image/jpeg,image/png,video/mp4"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0];
+                            if (f)
+                              go(async () => {
+                                await upload(a.id, f);
+                                await load();
+                              });
+                          }}
+                        />
+                        <label>
+                          Capture photo
+                          <input
+                            type="file"
+                            accept="image/*"
+                            capture="environment"
+                            onChange={(e) => {
+                              const f = e.target.files?.[0];
+                              if (f)
+                                go(async () => {
+                                  await upload(a.id, f);
+                                  await load();
+                                });
+                            }}
+                          />
+                        </label>
+                      </>
+                    )}
+                    {!closed &&
+                      u.id === a.owner_id &&
+                      note("Confirm evidence", "Confirm or correct findings")}
+                  </article>
+                  {(op || u.id === a.owner_id) && (
+                    <article>
+                      <h3>Control room chat</h3>
+                      {a.messages.map((m: any) => (
+                        <p key={m.id}>
+                          <b>{m.name}</b> · {date(m.at)}
+                          <br />
+                          {m.body}
+                        </p>
+                      ))}
+                      {!closed && note("Chat", "Message · omit personal data")}
+                    </article>
+                  )}
+                </div>
+                <aside>
+                  {review}
+                  <article>
+                    <small>03 / RESPONSE</small>
+                    <h3>Assignments</h3>
+                    {a.tasks.map((t: any) => (
+                      <p key={t.id}>
+                        <b>
+                          {t.department} · {t.name}
+                        </b>
+                        <br />
+                        {t.state} {t.eta && "· ETA " + t.eta + " min"}
+                      </p>
+                    ))}
+                    {task && (
+                      <>
+                        <div className="flex flex-wrap gap-2">
+                          {options[task.state]?.map((x: string) => (
+                            <button key={x} onClick={() => act(x)} disabled={(x==="Hospital Received"&&a.status!=="Patient Transport")||(x==="Patient Transport"&&!a.tasks.some((v:any)=>v.kind==="hospital"&&v.state==="Accepted"))||(task.state==="Patient Transport"&&a.status!=="Hospital Received")}>
+                              {x}
+                            </button>
+                          ))}
+                        </div>
+                        {task.state === "Patient pickup" && !a.tasks.some((v:any)=>v.kind==="hospital"&&v.active) && (
+                          <form
+                            onSubmit={(e) => act("Request hospital", fields(e))}
+                          >
+                            <select name="target" required>
+                              {a.facilities.map((v: any) => (
+                                <option value={v.uid} key={v.uid}>
+                                  {v.name} · {v.services.join(", ")} · {v.beds}{" "}
+                                  beds · {v.km} km
+                                </option>
+                              ))}
+                            </select>
+                            <label>
+                              ETA in minutes
+                              <input
+                                name="eta"
+                                type="number"
+                                min="1"
+                                required
+                              />
+                            </label>
+                            <button>Request hospital</button>
+                          </form>
+                        )}
+                        {note(
+                          "Note",
+                          r === "police"
+                            ? "Site safety / traffic actions"
+                            : r === "fire"
+                              ? "Fire control / rescue status"
+                              : "Progress update",
+                        )}
+                      </>
+                    )}
+                  </article>
+                  <article>
+                    <h3>Incident timeline</h3>
+                    {[...a.timeline].reverse().map((m: any) => (
+                      <section key={m.id}>
+                        <small>
+                          {date(m.at)} · {m.name || "System"}
+                        </small>
+                        <p>{m.body}</p>
+                      </section>
+                    ))}
+                  </article>
+                </aside>
+              </>
+            )}
+          </div>
+        )}
+      </main>
+    </>
+  );
+}

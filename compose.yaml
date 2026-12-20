@@ -1,0 +1,31 @@
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: rescue
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+    volumes:
+      - pg:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL","pg_isready -U rescue"]
+      interval: 5s
+      retries: 15
+      timeout: 4s
+  app:
+    build: .
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8360:8360"
+    environment:
+      DATABASE_URL: postgresql+psycopg://rescue:${DB_PASSWORD}@db/rescue
+      JWT_KEY: ${JWT_KEY:?Set JWT_KEY}
+      ORIGIN: ${ORIGIN:-http://127.0.0.1:8360}
+    volumes:
+      - evidence:/app/private
+    depends_on:
+      db:
+        condition: service_healthy
+volumes:
+  pg:
+  evidence:

@@ -1,0 +1,277 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+body {
+  font:
+    15px/1.45 "Segoe UI",
+    sans-serif;
+  color: #142e41;
+  background: #edf2f6;
+}
+header,
+.brand,
+nav {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+header {
+  padding: 14px 4%;
+  background: #102639;
+  color: white;
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.brand {
+  font-size: 22px;
+  letter-spacing: -1px;
+  color: white;
+}
+.brand i {
+  background: #f35540;
+  border-radius: 10px;
+  padding: 3px 9px;
+  font-style: normal;
+}
+em {
+  color: #58dac6;
+  font-style: normal;
+}
+main {
+  max-width: 1610px;
+  padding: 30px 4%;
+  margin: auto;
+}
+h1,
+h2,
+h3 {
+  font-weight: 700;
+  letter-spacing: -0.04em;
+}
+h1 {
+  font-size: 32px;
+}
+h2 {
+  font-size: 26px;
+  margin: 6px 0 14px;
+}
+h3 {
+  font-size: 19px;
+  margin: 5px 0 12px;
+}
+small {
+  font:
+    bold 11px/1.6 Consolas,
+    monospace;
+  color: #08766f;
+  letter-spacing: 0.075em;
+  text-transform: uppercase;
+}
+.desk {
+  display: grid;
+  grid-template-columns: minmax(215px, 0.7fr) minmax(0, 1.65fr) minmax(
+      300px,
+      1fr
+    );
+  gap: 18px;
+}
+article {
+  background: white;
+  border: 1px solid #d9e2ea;
+  box-shadow: 0 4px 10px #20304006;
+  border-radius: 17px;
+  padding: 21px;
+  margin-bottom: 18px;
+  overflow-wrap: anywhere;
+}
+main > article {
+  max-width: 700px;
+  margin: auto;
+}
+section,
+details {
+  border-top: 1px solid #e4e8ee;
+  margin-top: 14px;
+  padding-top: 14px;
+}
+summary,
+a {
+  cursor: pointer;
+  color: #08766f;
+  font-weight: 600;
+}
+button {
+  background: #00766d;
+  color: white;
+  font-weight: 600;
+  border-radius: 9px;
+  padding: 10px 15px;
+  font-size: 14px;
+  transition: 0.18s;
+}
+button:hover {
+  filter: brightness(0.91);
+}
+button:disabled {
+  opacity: 0.4;
+}
+header button {
+  background: transparent;
+  color: #bed0da;
+}
+header button.active {
+  background: #244256;
+  color: white;
+}
+.light {
+  background: #eaf1f6;
+  color: #264357;
+}
+.chosen {
+  background: #193b54;
+}
+input:not([type="checkbox"]),
+textarea,
+select {
+  display: block;
+  border: 1px solid #cfdae2;
+  width: 100%;
+  border-radius: 9px;
+  padding: 11px;
+  background: #f8fafb;
+  margin: 5px 0;
+  min-width: 0;
+  color: #142e41;
+}
+form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+  margin: 15px 0;
+}
+label {
+  font-weight: 600;
+  font-size: 14px;
+}
+p {
+  color: #526678;
+  margin: 7px 0 12px;
+}
+.row {
+  background: white;
+  color: #18334a;
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: 1px solid #e2e9ee;
+  margin-top: 10px;
+}
+.row b {
+  display: block;
+  margin: 5px 0;
+}
+.row p {
+  margin: 0;
+  font-size: 12px;
+}
+.selected {
+  background: #effbf8;
+  border-color: #159b8e;
+}
+.scroll {
+  max-height: 62vh;
+  overflow: auto;
+}
+.toast {
+  position: fixed;
+  top: 15px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #a53626;
+  z-index: 1000;
+}
+.login {
+  display: grid;
+  grid-template-columns: 1.12fr 1fr;
+  padding: 0;
+  min-height: 100vh;
+  max-width: none;
+  background: #f4f7f9;
+}
+.login article {
+  width: min(90%, 430px);
+  padding: 34px;
+}
+.intro {
+  background: radial-gradient(ellipse at center, #174658, #102639 70%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  color: white;
+  padding: 40px;
+  text-align: center;
+}
+.intro p {
+  color: #bacfdc;
+  max-width: 370px;
+  font-size: 17px;
+}
+.intro small {
+  color: #65d7c7;
+}
+.radar {
+  height: 236px;
+  width: 236px;
+  border: 1px solid #56d7bf66;
+  border-radius: 100%;
+  background:
+    repeating-radial-gradient(circle, transparent 0 37px, #54decb47 38px 39px),
+    conic-gradient(transparent 67%, #4bd8be55, transparent 98%);
+  display: grid;
+  place-items: center;
+  margin: 60px 0 40px;
+}
+.radar span {
+  font-size: 38px;
+  color: #69efd1;
+  text-shadow:
+    72px -45px #ff765d,
+    -57px 58px #70afdc;
+}
+@media (max-width: 980px) {
+  .desk {
+    grid-template-columns: 1fr;
+  }
+  .scroll {
+    max-height: 230px;
+  }
+  .login {
+    grid-template-columns: 1fr;
+  }
+  .radar,
+  .intro p,
+  .intro h1,
+  .intro small {
+    display: none;
+  }
+  .intro {
+    padding: 20px;
+  }
+  .login article {
+    margin: 24px auto;
+  }
+  header {
+    gap: 4px;
+  }
+  nav {
+    order: 4;
+    width: 100%;
+  }
+  article {
+    padding: 16px;
+  }
+  h1 {
+    font-size: 25px;
+  }
+}
